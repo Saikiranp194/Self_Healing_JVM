@@ -1,0 +1,680 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Self-Healing JVM — Live Dashboard</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@300;400;500;700&family=Syne:wght@400;600;700;800&display=swap" rel="stylesheet">
+<style>
+  :root {
+    --bg: #0a0c10;
+    --surface: #0f1117;
+    --surface2: #161b24;
+    --border: #1e2636;
+    --border2: #2a3448;
+    --text: #e2e8f4;
+    --muted: #5a6a8a;
+    --accent: #00d4aa;
+    --accent2: #0090ff;
+    --warn: #ffb347;
+    --danger: #ff4d6d;
+    --healed: #00d4aa;
+    --detected: #ffb347;
+    --failed: #ff4d6d;
+    --healing: #0090ff;
+    --mono: 'JetBrains Mono', monospace;
+    --display: 'Syne', sans-serif;
+  }
+
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+
+  body {
+    background: var(--bg);
+    color: var(--text);
+    font-family: var(--mono);
+    font-size: 13px;
+    min-height: 100vh;
+    overflow-x: hidden;
+  }
+
+  /* Grid background */
+  body::before {
+    content: '';
+    position: fixed;
+    inset: 0;
+    background-image:
+      linear-gradient(rgba(0,212,170,0.03) 1px, transparent 1px),
+      linear-gradient(90deg, rgba(0,212,170,0.03) 1px, transparent 1px);
+    background-size: 32px 32px;
+    pointer-events: none;
+    z-index: 0;
+  }
+
+  .container {
+    position: relative;
+    z-index: 1;
+    max-width: 1400px;
+    margin: 0 auto;
+    padding: 24px;
+  }
+
+  /* Header */
+  .header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    margin-bottom: 28px;
+    padding-bottom: 20px;
+    border-bottom: 1px solid var(--border);
+  }
+
+  .header-left {
+    display: flex;
+    align-items: center;
+    gap: 16px;
+  }
+
+  .logo {
+    width: 40px;
+    height: 40px;
+    border-radius: 10px;
+    background: linear-gradient(135deg, var(--accent) 0%, var(--accent2) 100%);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    font-size: 20px;
+  }
+
+  .title {
+    font-family: var(--display);
+    font-size: 20px;
+    font-weight: 700;
+    letter-spacing: -0.5px;
+    color: var(--text);
+  }
+
+  .subtitle {
+    font-size: 11px;
+    color: var(--muted);
+    margin-top: 2px;
+    font-weight: 300;
+  }
+
+  .status-pill {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    background: var(--surface2);
+    border: 1px solid var(--border2);
+    padding: 6px 14px;
+    border-radius: 999px;
+    font-size: 12px;
+    color: var(--muted);
+  }
+
+  .status-dot {
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    background: var(--muted);
+    transition: background 0.3s;
+  }
+  .status-dot.alive { background: var(--accent); box-shadow: 0 0 6px var(--accent); animation: pulse 2s infinite; }
+  .status-dot.dead  { background: var(--danger); }
+
+  @keyframes pulse {
+    0%, 100% { opacity: 1; }
+    50% { opacity: 0.4; }
+  }
+
+  /* Stats bar */
+  .stats {
+    display: grid;
+    grid-template-columns: repeat(4, 1fr);
+    gap: 12px;
+    margin-bottom: 24px;
+  }
+
+  .stat-card {
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: 12px;
+    padding: 18px 20px;
+    position: relative;
+    overflow: hidden;
+    transition: border-color 0.2s;
+  }
+
+  .stat-card::before {
+    content: '';
+    position: absolute;
+    top: 0; left: 0; right: 0;
+    height: 2px;
+    background: var(--card-accent, var(--border2));
+    border-radius: 12px 12px 0 0;
+  }
+
+  .stat-card.c-healed   { --card-accent: var(--healed); }
+  .stat-card.c-detected { --card-accent: var(--detected); }
+  .stat-card.c-failed   { --card-accent: var(--failed); }
+  .stat-card.c-uptime   { --card-accent: var(--accent2); }
+
+  .stat-label {
+    font-size: 10px;
+    font-weight: 500;
+    letter-spacing: 1.5px;
+    text-transform: uppercase;
+    color: var(--muted);
+    margin-bottom: 10px;
+  }
+
+  .stat-value {
+    font-family: var(--display);
+    font-size: 32px;
+    font-weight: 800;
+    line-height: 1;
+    transition: color 0.3s;
+  }
+
+  .stat-card.c-healed   .stat-value { color: var(--healed); }
+  .stat-card.c-detected .stat-value { color: var(--detected); }
+  .stat-card.c-failed   .stat-value { color: var(--danger); }
+  .stat-card.c-uptime   .stat-value { color: var(--accent2); font-size: 20px; margin-top: 8px; }
+
+  /* Main grid */
+  .main-grid {
+    display: grid;
+    grid-template-columns: 1fr 340px;
+    gap: 16px;
+  }
+
+  /* Event feed */
+  .panel {
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: 12px;
+    overflow: hidden;
+  }
+
+  .panel-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 14px 18px;
+    border-bottom: 1px solid var(--border);
+    background: var(--surface2);
+  }
+
+  .panel-title {
+    font-family: var(--display);
+    font-size: 13px;
+    font-weight: 600;
+    letter-spacing: 0.2px;
+  }
+
+  .event-count {
+    font-size: 11px;
+    color: var(--muted);
+    background: var(--bg);
+    padding: 3px 10px;
+    border-radius: 999px;
+    border: 1px solid var(--border2);
+  }
+
+  .feed {
+    height: 520px;
+    overflow-y: auto;
+    padding: 8px;
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+  }
+
+  .feed::-webkit-scrollbar { width: 4px; }
+  .feed::-webkit-scrollbar-track { background: transparent; }
+  .feed::-webkit-scrollbar-thumb { background: var(--border2); border-radius: 2px; }
+
+  .event-row {
+    background: var(--surface2);
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    padding: 10px 14px;
+    cursor: pointer;
+    transition: border-color 0.15s, background 0.15s;
+    animation: slideIn 0.3s ease-out;
+  }
+
+  .event-row:hover { border-color: var(--border2); background: #1a2030; }
+
+  @keyframes slideIn {
+    from { opacity: 0; transform: translateY(-8px); }
+    to   { opacity: 1; transform: translateY(0); }
+  }
+
+  .event-row.active { border-color: var(--accent2); background: rgba(0,144,255,0.05); }
+
+  .event-top {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    margin-bottom: 5px;
+  }
+
+  .status-badge {
+    font-size: 9px;
+    font-weight: 700;
+    letter-spacing: 1px;
+    text-transform: uppercase;
+    padding: 2px 7px;
+    border-radius: 4px;
+  }
+
+  .badge-HEALED   { background: rgba(0,212,170,0.15); color: var(--healed); border: 1px solid rgba(0,212,170,0.3); }
+  .badge-HEALING  { background: rgba(0,144,255,0.15); color: var(--healing); border: 1px solid rgba(0,144,255,0.3); }
+  .badge-DETECTED { background: rgba(255,179,71,0.15); color: var(--detected); border: 1px solid rgba(255,179,71,0.3); }
+  .badge-FAILED   { background: rgba(255,77,109,0.15); color: var(--failed); border: 1px solid rgba(255,77,109,0.3); }
+
+  .event-type {
+    font-size: 12px;
+    font-weight: 500;
+    color: var(--text);
+    flex: 1;
+  }
+
+  .event-time {
+    font-size: 10px;
+    color: var(--muted);
+  }
+
+  .event-meta {
+    font-size: 11px;
+    color: var(--muted);
+    display: flex;
+    gap: 12px;
+  }
+
+  .event-meta span { display: flex; align-items: center; gap: 4px; }
+
+  .empty-state {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    height: 100%;
+    color: var(--muted);
+    gap: 12px;
+    font-size: 12px;
+  }
+
+  .empty-icon {
+    font-size: 32px;
+    opacity: 0.3;
+  }
+
+  /* Detail panel */
+  .detail-panel {
+    display: flex;
+    flex-direction: column;
+    gap: 16px;
+  }
+
+  .detail-card {
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: 12px;
+    overflow: hidden;
+  }
+
+  .detail-empty {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    height: 180px;
+    color: var(--muted);
+    font-size: 12px;
+    gap: 8px;
+  }
+
+  .detail-content { padding: 16px; }
+
+  .detail-field {
+    margin-bottom: 12px;
+  }
+
+  .field-label {
+    font-size: 9px;
+    letter-spacing: 1.5px;
+    text-transform: uppercase;
+    color: var(--muted);
+    margin-bottom: 4px;
+  }
+
+  .field-value {
+    font-size: 12px;
+    color: var(--text);
+    word-break: break-word;
+  }
+
+  .field-value.mono {
+    font-family: var(--mono);
+    font-size: 11px;
+    background: var(--bg);
+    padding: 8px 10px;
+    border-radius: 6px;
+    border: 1px solid var(--border);
+    white-space: pre-wrap;
+    overflow: hidden;
+    max-height: 120px;
+    overflow-y: auto;
+    color: #a8c0ff;
+  }
+
+  /* Strategy distribution */
+  .strategy-list { padding: 12px 16px; }
+
+  .strategy-row {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    margin-bottom: 10px;
+    font-size: 11px;
+  }
+
+  .strategy-name {
+    width: 150px;
+    color: var(--muted);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .strategy-bar-wrap {
+    flex: 1;
+    background: var(--surface2);
+    border-radius: 2px;
+    height: 4px;
+    overflow: hidden;
+  }
+
+  .strategy-bar {
+    height: 100%;
+    border-radius: 2px;
+    background: var(--accent);
+    transition: width 0.5s ease;
+  }
+
+  .strategy-count {
+    width: 24px;
+    text-align: right;
+    color: var(--text);
+    font-weight: 500;
+  }
+
+  /* Connection error */
+  .conn-error {
+    background: rgba(255,77,109,0.1);
+    border: 1px solid rgba(255,77,109,0.3);
+    border-radius: 8px;
+    padding: 10px 14px;
+    font-size: 11px;
+    color: var(--failed);
+    text-align: center;
+    margin: 8px;
+  }
+</style>
+</head>
+<body>
+<div class="container">
+
+  <div class="header">
+    <div class="header-left">
+      <div class="logo">⚡</div>
+      <div>
+        <div class="title">Self-Healing JVM</div>
+        <div class="subtitle">Live exception interception &amp; recovery dashboard</div>
+      </div>
+    </div>
+    <div class="status-pill">
+      <div class="status-dot" id="statusDot"></div>
+      <span id="statusText">Connecting to agent...</span>
+    </div>
+  </div>
+
+  <div class="stats">
+    <div class="stat-card c-healed">
+      <div class="stat-label">Healed</div>
+      <div class="stat-value" id="statHealed">0</div>
+    </div>
+    <div class="stat-card c-detected">
+      <div class="stat-label">Detected</div>
+      <div class="stat-value" id="statDetected">0</div>
+    </div>
+    <div class="stat-card c-failed">
+      <div class="stat-label">Failed</div>
+      <div class="stat-value" id="statFailed">0</div>
+    </div>
+    <div class="stat-card c-uptime">
+      <div class="stat-label">Uptime</div>
+      <div class="stat-value" id="statUptime">—</div>
+    </div>
+  </div>
+
+  <div class="main-grid">
+
+    <div class="panel">
+      <div class="panel-header">
+        <span class="panel-title">Live Event Feed</span>
+        <span class="event-count" id="eventCount">0 events</span>
+      </div>
+      <div class="feed" id="feed">
+        <div class="empty-state">
+          <div class="empty-icon">🔍</div>
+          <div>Waiting for healing events...</div>
+          <div style="font-size:10px;opacity:0.6">Start the Java demo to see events here</div>
+        </div>
+      </div>
+      <div id="connError" class="conn-error" style="display:none">
+        ⚠ Cannot reach agent at localhost:7070 — is the Java demo running?
+      </div>
+    </div>
+
+    <div class="detail-panel">
+
+      <div class="detail-card">
+        <div class="panel-header">
+          <span class="panel-title">Event Detail</span>
+        </div>
+        <div id="detailContent">
+          <div class="detail-empty">
+            <div style="font-size:24px;opacity:0.3">📋</div>
+            <div>Click an event to inspect it</div>
+          </div>
+        </div>
+      </div>
+
+      <div class="detail-card">
+        <div class="panel-header">
+          <span class="panel-title">Strategy Distribution</span>
+        </div>
+        <div class="strategy-list" id="strategyList">
+          <div style="color:var(--muted);font-size:11px;text-align:center;padding:16px">No data yet</div>
+        </div>
+      </div>
+
+    </div>
+  </div>
+
+</div>
+
+<script>
+const API = 'http://localhost:7070/api';
+let allEvents = [];
+let selectedId = null;
+let connected = false;
+
+function formatUptime(ms) {
+  const s = Math.floor(ms / 1000);
+  const m = Math.floor(s / 60);
+  const h = Math.floor(m / 60);
+  if (h > 0) return `${h}h ${m % 60}m`;
+  if (m > 0) return `${m}m ${s % 60}s`;
+  return `${s}s`;
+}
+
+function timeAgo(ts) {
+  const diff = Date.now() - ts;
+  if (diff < 1000) return 'just now';
+  if (diff < 60000) return `${Math.floor(diff/1000)}s ago`;
+  return `${Math.floor(diff/60000)}m ago`;
+}
+
+function setConnected(ok) {
+  connected = ok;
+  const dot  = document.getElementById('statusDot');
+  const text = document.getElementById('statusText');
+  const err  = document.getElementById('connError');
+  if (ok) {
+    dot.className = 'status-dot alive';
+    text.textContent = 'Agent connected';
+    err.style.display = 'none';
+  } else {
+    dot.className = 'status-dot dead';
+    text.textContent = 'Agent offline';
+    err.style.display = 'block';
+  }
+}
+
+async function fetchStats() {
+  try {
+    const res = await fetch(`${API}/stats`, { signal: AbortSignal.timeout(2000) });
+    if (!res.ok) throw new Error();
+    const s = await res.json();
+    setConnected(true);
+    document.getElementById('statHealed').textContent   = s.totalHealed;
+    document.getElementById('statDetected').textContent = s.totalDetected;
+    document.getElementById('statFailed').textContent   = s.totalFailed;
+    document.getElementById('statUptime').textContent   = formatUptime(s.uptimeMs);
+  } catch {
+    setConnected(false);
+  }
+}
+
+async function fetchEvents() {
+  try {
+    const res = await fetch(`${API}/events`, { signal: AbortSignal.timeout(2000) });
+    if (!res.ok) throw new Error();
+    const events = await res.json();
+    setConnected(true);
+    allEvents = events;
+    renderFeed(events);
+    renderStrategies(events);
+    if (selectedId) {
+      const ev = events.find(e => e.id === selectedId);
+      if (ev) renderDetail(ev);
+    }
+    document.getElementById('eventCount').textContent = `${events.length} event${events.length !== 1 ? 's' : ''}`;
+  } catch {
+    setConnected(false);
+  }
+}
+
+function renderFeed(events) {
+  const feed = document.getElementById('feed');
+  if (events.length === 0) {
+    feed.innerHTML = `<div class="empty-state"><div class="empty-icon">🔍</div><div>Waiting for healing events...</div><div style="font-size:10px;opacity:0.6">Start the Java demo to see events here</div></div>`;
+    return;
+  }
+  feed.innerHTML = events.map(ev => `
+    <div class="event-row ${ev.id === selectedId ? 'active' : ''}" onclick="selectEvent('${ev.id}')">
+      <div class="event-top">
+        <span class="status-badge badge-${ev.status}">${ev.status}</span>
+        <span class="event-type">${ev.exceptionType}</span>
+        <span class="event-time">${timeAgo(ev.timestamp)}</span>
+      </div>
+      <div class="event-meta">
+        <span>⚙ ${ev.className}.${ev.methodName}()</span>
+        <span>🧵 ${ev.threadName}</span>
+      </div>
+    </div>
+  `).join('');
+}
+
+function selectEvent(id) {
+  selectedId = id;
+  const ev = allEvents.find(e => e.id === id);
+  if (ev) renderDetail(ev);
+  renderFeed(allEvents);
+}
+
+function renderDetail(ev) {
+  const content = document.getElementById('detailContent');
+  content.innerHTML = `
+    <div class="detail-content">
+      <div class="detail-field">
+        <div class="field-label">Exception</div>
+        <div class="field-value" style="color:var(--danger)">${ev.exceptionType}</div>
+      </div>
+      <div class="detail-field">
+        <div class="field-label">Message</div>
+        <div class="field-value">${ev.exceptionMessage || '(none)'}</div>
+      </div>
+      <div class="detail-field">
+        <div class="field-label">Location</div>
+        <div class="field-value" style="color:var(--accent2)">${ev.className}.${ev.methodName}()</div>
+      </div>
+      <div class="detail-field">
+        <div class="field-label">Heal strategy</div>
+        <div class="field-value" style="color:var(--accent)">${ev.healStrategy}</div>
+      </div>
+      ${ev.healResult ? `<div class="detail-field"><div class="field-label">Result</div><div class="field-value" style="color:var(--healed)">${ev.healResult}</div></div>` : ''}
+      <div class="detail-field">
+        <div class="field-label">Stack trace (first 8 frames)</div>
+        <div class="field-value mono">${ev.stackTrace || '(unavailable)'}</div>
+      </div>
+      <div class="detail-field">
+        <div class="field-label">Thread</div>
+        <div class="field-value">${ev.threadName}</div>
+      </div>
+      <div class="detail-field">
+        <div class="field-label">Status</div>
+        <div class="field-value"><span class="status-badge badge-${ev.status}">${ev.status}</span></div>
+      </div>
+    </div>
+  `;
+}
+
+function renderStrategies(events) {
+  const counts = {};
+  for (const ev of events) {
+    const key = (ev.healStrategy || 'Unknown').split('(')[0].trim().substring(0, 22);
+    counts[key] = (counts[key] || 0) + 1;
+  }
+  const entries = Object.entries(counts).sort((a, b) => b[1] - a[1]);
+  const max = entries[0]?.[1] || 1;
+  const el = document.getElementById('strategyList');
+  if (entries.length === 0) {
+    el.innerHTML = `<div style="color:var(--muted);font-size:11px;text-align:center;padding:16px">No data yet</div>`;
+    return;
+  }
+  el.innerHTML = entries.map(([name, count]) => `
+    <div class="strategy-row">
+      <div class="strategy-name" title="${name}">${name}</div>
+      <div class="strategy-bar-wrap">
+        <div class="strategy-bar" style="width:${Math.round(count/max*100)}%"></div>
+      </div>
+      <div class="strategy-count">${count}</div>
+    </div>
+  `).join('');
+}
+
+// Poll every 2 seconds
+fetchStats();
+fetchEvents();
+setInterval(fetchStats, 2000);
+setInterval(fetchEvents, 2000);
+</script>
+</body>
+</html>
